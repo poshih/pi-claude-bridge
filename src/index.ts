@@ -2201,8 +2201,16 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 		// 3. Start SDK query and claim it for this context
 		let wasAborted = false;
 		const stopWriting = () => { sessionWriters.set(syncResult.targetSessionId, childProcess.exited); };
+		// pi's provider contract: let extensions inspect or replace the request payload before it
+		// is sent. This provider sends a Claude Agent SDK query, so its payload is the query
+		// options; a returned object is merged over them. The call is synchronous because the SDK
+		// query starts synchronously — pi's observers return at once.
+		const transformedQueryOptions = options?.onPayload?.(queryOptions, model);
+		const finalQueryOptions = transformedQueryOptions && typeof transformedQueryOptions === "object"
+			? { ...queryOptions, ...(transformedQueryOptions as Record<string, unknown>) } as typeof queryOptions
+			: queryOptions;
 		let sdkQuery: ReturnType<typeof query>;
-		try { sdkQuery = queryImpl({ prompt: promptStream.stream, options: queryOptions }); }
+		try { sdkQuery = queryImpl({ prompt: promptStream.stream, options: finalQueryOptions }); }
 		catch (error) {
 			stopWriting();
 			childProcess.terminate();
