@@ -330,7 +330,7 @@ export type SnapshotWriter = "no-known-writer" | "possible-writer" | "query-ende
  *  anywhere else they are listed as outside the owned area. `strict` as for
  *  traceStrict: true before a delete, false in completion callbacks. */
 export function traceSnapshot(
-	fields: { ccSession: string; cwd: string; mirrorCwd?: string; reason: string; writer: SnapshotWriter; callId?: string; queryId?: string },
+	fields: { ccSession: string; cwd: string; claudeDir?: string; mirrorCwd?: string; reason: string; writer: SnapshotWriter; callId?: string; queryId?: string },
 	strict: boolean,
 ): void {
 	const r = run();
@@ -351,8 +351,8 @@ export function traceSnapshot(
 	write(r, "snapshot", record, strict);
 }
 
-function snapshot(r: TraceRun, fields: { ccSession: string; cwd: string; mirrorCwd?: string; reason: string; writer: SnapshotWriter }): Record<string, unknown> {
-	const jsonl = getSessionPath(fields.ccSession, normalizeProjectPath(fields.cwd), process.env.CLAUDE_CONFIG_DIR);
+function snapshot(r: TraceRun, fields: { ccSession: string; cwd: string; claudeDir?: string; mirrorCwd?: string; reason: string; writer: SnapshotWriter }): Record<string, unknown> {
+	const jsonl = getSessionPath(fields.ccSession, normalizeProjectPath(fields.cwd), fields.claudeDir ?? process.env.CLAUDE_CONFIG_DIR);
 	const projectDir = dirname(jsonl);
 	const companion = jsonl.slice(0, -".jsonl".length);
 	if (!r.raw) return { ...fields, jsonl, recorded: false, bytes: existsSync(jsonl) ? statSync(jsonl).size : null };

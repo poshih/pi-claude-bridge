@@ -37,6 +37,12 @@ export interface Config {
 		// Model ids (e.g. "claude-future-9") whose declared 1M context Claude Code
 		// does not actually serve; pins them to the bare id at 200K.
 		forceTwoHundredK?: string[];
+		// Extra Claude Code accounts, each registered as provider
+		// claude-bridge-<slug> pinned to its own CLAUDE_CONFIG_DIR. configDir is
+		// a path, or null to force default resolution (variable removed from the
+		// child env). Global config only — providers register once per process,
+		// so a per-project list would desync co-hosted sessions. See profiles.ts.
+		profiles?: Array<{ slug: string; label?: string; configDir: string | null }>;
 	};
 }
 
@@ -111,7 +117,7 @@ export function loadConfig(cwd: string): Config {
 		askClaudeDeprecationShown: project.askClaudeDeprecationShown ?? global.askClaudeDeprecationShown,
 		askClaude: { ...global.askClaude, ...project.askClaude },
 		// Global only: a cloned repo could otherwise point the bridge at its own
-		// Claude Code executable or turn on metered billing.
+		// Claude Code executable, turn on metered billing, or inject account profiles.
 		provider: { ...global.provider },
 	};
 }

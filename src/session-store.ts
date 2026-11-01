@@ -51,6 +51,9 @@ export function loadSessionState(piSessionId: string, onReject: (message: string
 		if (typeof stored[key] !== "string") return reject(onReject, `${key} must be a string`);
 		if (stored[key] === "") return reject(onReject, `${key} must not be empty`);
 	}
+	if ("providerId" in stored && stored.providerId !== undefined) {
+		if (typeof stored.providerId !== "string" || stored.providerId === "") return reject(onReject, "providerId must be a non-empty string");
+	}
 	if (!Array.isArray(stored.digests) || !Array.isArray(stored.uuids) || !Array.isArray(stored.cuttable)) {
 		return reject(onReject, "digests, uuids, and cuttable must be arrays");
 	}
@@ -64,6 +67,7 @@ export function loadSessionState(piSessionId: string, onReject: (message: string
 		ccSessionId: stored.ccSessionId as string,
 		cwd: stored.cwd as string,
 		model: stored.model as string,
+		...(typeof stored.providerId === "string" ? { providerId: stored.providerId } : {}),
 		digests: stored.digests as string[],
 		uuids: stored.uuids as (string | null)[],
 		cuttable: stored.cuttable as boolean[],
@@ -74,6 +78,9 @@ export function loadSessionState(piSessionId: string, onReject: (message: string
 export function saveSessionState(piSessionId: string, state: SessionState): void {
 	for (const key of ["ccSessionId", "cwd", "model"] as const) {
 		if (typeof state[key] !== "string" || state[key] === "") throw new Error(`${key} must be a non-empty string`);
+	}
+	if (state.providerId !== undefined && (typeof state.providerId !== "string" || state.providerId === "")) {
+		throw new Error("providerId must be a non-empty string");
 	}
 	validateRecording(state);
 	const dir = sessionsDir();
@@ -86,6 +93,7 @@ export function saveSessionState(piSessionId: string, state: SessionState): void
 		ccSessionId: state.ccSessionId,
 		cwd: state.cwd,
 		model: state.model,
+		...(state.providerId && state.providerId !== "claude-bridge" ? { providerId: state.providerId } : {}),
 		digests: state.digests,
 		uuids: state.uuids,
 		cuttable: state.cuttable,

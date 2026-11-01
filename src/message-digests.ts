@@ -49,8 +49,9 @@ function contentParts(content: unknown): ContentPart[] {
 function isReplayableThinking(
 	message: Extract<PiMessage, { role: "assistant" }>,
 	block: AssistantContent,
+	thinkingProviderId: string,
 ): block is Extract<AssistantContent, { type: "thinking" }> {
-	return block.type === "thinking" && message.provider === PROVIDER_ID && !!block.thinkingSignature;
+	return block.type === "thinking" && message.provider === thinkingProviderId && !!block.thinkingSignature;
 }
 
 function writeUser(hash: ReturnType<typeof createHash>, message: Extract<PiMessage, { role: "user" }>): void {
@@ -154,19 +155,23 @@ function writeToolResult(hash: ReturnType<typeof createHash>, message: Extract<P
 	else writeToolResultText(hash, message.content);
 }
 
-function writeAssistant(hash: ReturnType<typeof createHash>, message: Extract<PiMessage, { role: "assistant" }>): void {
+function writeAssistant(
+	hash: ReturnType<typeof createHash>,
+	message: Extract<PiMessage, { role: "assistant" }>,
+	thinkingProviderId: string,
+): void {
 	const content = Array.isArray(message.content) ? message.content : [];
 	if (!content.length) { hash.update("assistant:omitted"); return; }
 	const converted = content.some((block) => (block.type === "text" && !!block.text)
 		|| block.type === "toolCall"
-		|| isReplayableThinking(message, block));
+		|| isReplayableThinking(message, block, thinkingProviderId));
 	if (!converted) { hash.update("assistant:placeholder"); return; }
 	hash.update("assistant:blocks[");
 	for (const block of content) {
 		if (block.type === "text" && block.text) {
 			hash.update("text:");
 			writeString(hash, block.text);
-		} else if (isReplayableThinking(message, block)) {
+		} else if (isReplayableThinking(message, block, thinkingProviderId)) {
 			hash.update("thinking:");
 			writeString(hash, block.thinking ?? "");
 			writeString(hash, block.thinkingSignature!);
@@ -181,16 +186,16 @@ function writeAssistant(hash: ReturnType<typeof createHash>, message: Extract<Pi
 }
 
 /** Hash a pi conversation message's conversion-visible content, ignoring metadata. */
-export function digestMessage(message: PiMessage): string {
+export function digestMessage(message: PiMessage, thinkingProviderId: string = PROVIDER_ID): string {
 	const hash = createHash("sha256");
 	if (message.role === "user") writeUser(hash, message);
-	else if (message.role === "assistant") writeAssistant(hash, message);
+	else if (message.role === "assistant") writeAssistant(hash, message, thinkingProviderId);
 	else if (message.role === "toolResult") writeToolResult(hash, message);
 	else throw new TypeError("digestMessage expects a non-system conversation message");
 	return hash.digest("hex");
 }
 
 /** Return one stable digest per pi conversation message. */
-export function digestMessages(messages: PiMessage[]): string[] {
-	return messages.map(digestMessage);
+export function digestMessages(messages: PiMessage[], thinkingProviderId: string = PROVIDER_ID): string[] {
+	return messages.map((message) => digestMessage(message, thinkingProviderId));
 }

@@ -12,7 +12,8 @@ import { PROVIDER_ID, messageContentToText } from "./convert.js";
 import { QueryProcess } from "./query-process.js";
 import { readTranscript, resolveRecordingCut, savePrefixSession } from "./session-transcript.js";
 import { debugLogPath, diagLogPath } from "./log-paths.js";
-import { applyLongContext, buildModels, claudeCodeModelId, type LongContextSettings, resolveModel as _resolveModel } from "./models.js";
+import { applyLongContext, buildModels, claudeCodeModelId, labelModels, type LongContextSettings, resolveModel as _resolveModel } from "./models.js";
+import { DEFAULT_PROFILE, applyProfileEnv, effectiveClaudeDir, extraProfiles, profileForProvider, type BridgeProfile } from "./profiles.js";
 import { MCP_SERVER_NAME, MCP_TOOL_PREFIX, renderSkillsBlock } from "./skills.js";
 import { verifyWrittenSession as _verifyWrittenSession } from "./session-verify.js";
 import { extractAllToolResults as _extractAllToolResults, type McpResult } from "./extract-tool-results.js";
@@ -93,8 +94,14 @@ const SESSION_STORAGE_VARS = ["CLAUDE_CONFIG_DIR", "HOME", "USERPROFILE"];
 // dropped only when CLAUDECODE says pi was started from inside Claude Code. `overrides`
 // is pi's per-request provider env (a stored credential's `env`, or the caller's), which
 // takes precedence over process.env; an empty value removes the variable, since pi's
-// auth.json only allows strings. CC_CHILD_ENV goes last so its guards always hold.
-function ccChildEnv(overrides: Record<string, string> = {}, parent: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+// auth.json only allows strings. Profile policy runs after overrides so a pinned
+// profile's CLAUDE_CONFIG_DIR and credential stripping cannot be undone by a credential
+// or per-request env. CC_CHILD_ENV goes last so its guards always hold.
+function ccChildEnv(
+	overrides: Record<string, string> = {},
+	parent: NodeJS.ProcessEnv = process.env,
+	profile: BridgeProfile = DEFAULT_PROFILE,
+): NodeJS.ProcessEnv {
 	const storage = Object.keys(overrides).filter((name) => SESSION_STORAGE_VARS.includes(name.toUpperCase()));
 	if (storage.length) throw new Error(`claude-bridge: provider env can't set ${storage.join(", ")}; the bridge reads Claude Code's session files through pi's own values`);
 	const env: NodeJS.ProcessEnv = { ...parent };
@@ -103,6 +110,7 @@ function ccChildEnv(overrides: Record<string, string> = {}, parent: NodeJS.Proce
 		if (value === "") delete env[name];
 		else env[name] = value;
 	}
+	applyProfileEnv(env, profile);
 	return { ...env, ...CC_CHILD_ENV };
 }
 
@@ -563,16 +571,17 @@ async function runIsolatedSummary(
 		const cwd = sessionCwdFor(summarySessionFor(options?.signal) ?? options?.sessionId);
 		const compactProviderSettings = loadConfig(cwd).provider;
 		const claudeExecutable = compactProviderSettings?.pathToClaudeCodeExecutable;
+		const profile = profileForProvider(model.provider, providerSettings);
 		const cliModel = claudeCodeModelId(model, longContextSettings);
 		// Honour the caller's reasoning level, same mapping as the provider path.
 		const effort = effortForReasoning(model, options?.reasoning);
-		debug(`compact summary: spawn model=${cliModel} registeredModel=${model.id} effort=${effort ?? "default"} promptLen=${promptText.length}`);
+		debug(`compact summary: spawn model=${cliModel} registeredModel=${model.id} profile=${profile.providerId} effort=${effort ?? "default"} promptLen=${promptText.length}`);
 
 		sdkQuery = queryImpl({
 			prompt: promptText,
 			options: {
 				cwd,
-				env: traceQueryStart(traceQueryId, { kind: "isolated-summary", callId: traceCallId, model: cliModel }, ccChildEnv(options?.env)),
+				env: traceQueryStart(traceQueryId, { kind: "isolated-summary", callId: traceCallId, model: cliModel }, ccChildEnv(options?.env, process.env, profile)),
 				settings: { autoMemoryEnabled: false },
 				tools: [],
 				strictMcpConfig: true,
@@ -696,18 +705,19 @@ function verifyWrittenSession(
 	expectedSessionId: string,
 	expectedRecordCount: number,
 	cwd: string,
+	claudeDir?: string,
 ): void {
 	const warnings = _verifyWrittenSession(jsonlPath, expectedSessionId, expectedRecordCount);
 	for (const msg of warnings) {
 		debug(`WARNING session verify: ${msg}`);
 		piUI?.notify(
 			`Session file issue: ${msg}\n` +
-			`cwd=${cwd} realpath=${safeRealpath(cwd)} CLAUDE_CONFIG_DIR=${process.env.CLAUDE_CONFIG_DIR ?? "(unset)"}\n` +
+			`cwd=${cwd} realpath=${safeRealpath(cwd)} claudeDir=${claudeDir ?? process.env.CLAUDE_CONFIG_DIR ?? "(default)"}\n` +
 			`Please copy and paste this message into a new issue at https://github.com/elidickinson/pi-claude-bridge/issues/new` +
 			(DEBUG ? ` and attach ${debugLogPath()}` : ` (rerun with CLAUDE_BRIDGE_DEBUG=1 to capture a debug log)`),
 			"warning",
 		);
-		diagDump("session_verify_fail", { msg, jsonlPath, cwd, realpath: safeRealpath(cwd), claudeConfigDir: process.env.CLAUDE_CONFIG_DIR ?? null });
+		diagDump("session_verify_fail", { msg, jsonlPath, cwd, realpath: safeRealpath(cwd), claudeConfigDir: claudeDir ?? process.env.CLAUDE_CONFIG_DIR ?? null });
 	}
 }
 
@@ -744,15 +754,20 @@ function syncSharedSession(
 	traceCallId?: string,
 	writable = piSessionId != null,
 	forkCurrent = false,
+	profile: BridgeProfile = DEFAULT_PROFILE,
 ): SyncResult {
 	let state = piSessionId != null ? sessionStateFor(piSessionId) : null;
 	const before = state;
+	const claudeDir = effectiveClaudeDir(profile);
+	const profileSwitched = Boolean(state && (state.providerId ?? PROVIDER_ID) !== profile.providerId);
 	const history = nonSystemMessages(messages);
 	const priors = history.slice(0, turnStart(history));
-	const compared = state ? compareHistory(digestMessages(priors), state) : { commonPrefix: 0, cutCount: 0, equal: false };
+	const compared = state && !profileSwitched
+		? compareHistory(digestMessages(priors, profile.providerId), state)
+		: { commonPrefix: 0, cutCount: 0, equal: false };
 	let missingFile = false;
-	if (state) {
-		try { statSync(getSessionPath(state.ccSessionId, state.cwd, process.env.CLAUDE_CONFIG_DIR)); }
+	if (state && !profileSwitched) {
+		try { statSync(getSessionPath(state.ccSessionId, state.cwd, claudeDir)); }
 		catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 			missingFile = true;
@@ -765,14 +780,14 @@ function syncSharedSession(
 		}
 	}
 	const cwdChanged = Boolean(state && safeRealpath(state.cwd) !== safeRealpath(cwd));
-	if (forkCurrent && state && state.model === modelId && !cwdChanged) {
+	if (forkCurrent && state && !profileSwitched && state.model === modelId && !cwdChanged) {
 		Object.assign(compared, compareHistory(state.digests, state));
 	}
-	const row = piSessionId == null ? 0 : !state ? (priors.length ? 2 : 1) : state.model !== modelId ? 3
+	const row = piSessionId == null ? 0 : !state ? (priors.length ? 2 : 1) : profileSwitched ? 5 : state.model !== modelId ? 3
 		: cwdChanged ? 5 : forkCurrent ? (compared.cutCount ? 6 : 5)
 		: compared.equal && !state.dirtyTail ? 4 : !compared.cutCount ? 5 : compared.cutCount === priors.length ? 6 : 7;
 	const reason = piSessionId == null ? "unattributed-history" : missingFile ? "missing-transcript" : !state ? "no-state"
-		: state.model !== modelId ? "model-changed" : cwdChanged ? "cwd-changed" : forkCurrent ? "askclaude-fork"
+		: profileSwitched ? "rotated-profile" : state.model !== modelId ? "model-changed" : cwdChanged ? "cwd-changed" : forkCurrent ? "askclaude-fork"
 		: row === 4 ? "equal-digests" : state.dirtyTail && compared.equal ? "dirty-tail" : "history-difference";
 	const decision = (path: string, after: string) => {
 		traceStrict("decision", {
@@ -781,36 +796,42 @@ function syncSharedSession(
 			ccSessionBefore: before?.ccSessionId ?? null, ccSessionAfter: after, priors: priors.length,
 			dirtyTail: Boolean(state?.dirtyTail), missingFile, cwdChanged, cwd, mirrorCwd: before?.cwd ?? null,
 		});
-		debug(`syncResult: path=${path} sessionId=${after} priors=${priors.length} commonPrefix=${compared.commonPrefix} cutCount=${compared.cutCount} row=${row}`);
+		debug(`syncResult: path=${path} sessionId=${after} priors=${priors.length} commonPrefix=${compared.commonPrefix} cutCount=${compared.cutCount} row=${row} reason=${reason}`);
 	};
 	if (row === 4) {
 		decision("reuse", state!.ccSessionId);
 		return { sessionId: state!.ccSessionId, targetSessionId: state!.ccSessionId, created: false, recorded: copyRecording(state!), state, writable };
 	}
-	if (state) traceSnapshot({ callId: traceCallId, ccSession: state.ccSessionId, cwd: state.cwd, reason: "rebuild-rotate", writer: "no-known-writer" }, true);
-	const session = createSession({ projectPath: cwd, claudeDir: process.env.CLAUDE_CONFIG_DIR, model: modelId });
+	const previousClaudeDir = state
+		? (state.providerId && state.providerId !== PROVIDER_ID
+			? effectiveClaudeDir(profileForProvider(state.providerId, providerSettings))
+			: claudeDir)
+		: claudeDir;
+	if (state) traceSnapshot({ callId: traceCallId, ccSession: state.ccSessionId, cwd: state.cwd, claudeDir: previousClaudeDir, reason: "rebuild-rotate", writer: "no-known-writer" }, true);
+	const session = createSession({ projectPath: cwd, claudeDir, model: modelId });
 	const targetSessionId = session.sessionId;
 	let recorded: Recording;
 	let records = 0;
 	if (row === 6 || row === 7) {
-		const transcript = readTranscript(state!);
+		const transcript = readTranscript(state!, claudeDir);
 		const cut = resolveRecordingCut(transcript, state!, compared.cutCount);
 		recorded = prefixRecording(state!, compared.cutCount);
 		if (row === 6) {
 			decision("fork", targetSessionId);
 			return { sessionId: state!.ccSessionId, targetSessionId, created: true, forkAt: cut.uuid, recorded, state, writable };
 		}
-		const suffix = importHistory(session, priors.slice(compared.cutCount), customToolNameToSdk, collectCarriedAttachments(transcript.slice(cut.index + 1)));
+		const suffix = importHistory(session, priors.slice(compared.cutCount), customToolNameToSdk, collectCarriedAttachments(transcript.slice(cut.index + 1)), profile.providerId);
 		recorded = { digests: [...recorded.digests, ...suffix.digests], uuids: [...recorded.uuids, ...suffix.uuids], cuttable: [...recorded.cuttable, ...suffix.cuttable] };
 		records = savePrefixSession(session, transcript.slice(0, cut.index + 1), cut.uuid);
 	} else {
 		// Nothing is kept, but the old transcript's @file expansions still belong to
-		// prompts pi kept unchanged (placeCarriedAttachments checks each one).
-		recorded = importHistory(session, priors, customToolNameToSdk, state ? collectCarriedAttachments(readTranscript(state)) : []);
+		// prompts pi kept unchanged (placeCarriedAttachments checks each one) — unless
+		// switching profiles, where the old file lives in another account's config dir.
+		recorded = importHistory(session, priors, customToolNameToSdk, state && !profileSwitched ? collectCarriedAttachments(readTranscript(state, claudeDir)) : [], profile.providerId);
 		session.save();
 		records = session.records.length;
 	}
-	if (records) verifyWrittenSession(session.jsonlPath, targetSessionId, records, cwd);
+	if (records) verifyWrittenSession(session.jsonlPath, targetSessionId, records, cwd, claudeDir);
 	decision(row === 7 ? "prefix-write" : records ? "rebuild" : "clean-start", targetSessionId);
 	traceEvent("rebuild-written", { callId: traceCallId, piSessionId: piSessionId ?? null, ccSessionAfter: targetSessionId, records });
 	debugSessionPaths(targetSessionId.slice(0, 8), cwd, session.jsonlPath);
@@ -1200,7 +1221,7 @@ function recordAssistantEmission(c: QueryContext): void {
 	let step = c.assistantSteps.get(id);
 	if (!step) c.assistantSteps.set(id, step = { content: [], seen: new Set() });
 	if (!step.emitted) {
-		const digest = digestMessage(output);
+		const digest = digestMessage(output, output.provider);
 		const toolCalls = output.content.filter((b) => b.type === "toolCall").map((b) => b.id);
 		const ids = c.turnAssistantIds.length ? [...c.turnAssistantIds] : [id];
 		step.emitted = { digest, index: c.recording.assistant(digest, toolCalls, undefined, output.content.length > 0), template: { ...output, content: [] }, ids };
@@ -1217,7 +1238,7 @@ function completeAssistantRecording(c: QueryContext, step: AssistantStep): void 
 	const parts = step.emitted.ids.map((id) => c.assistantSteps.get(id));
 	const last = parts.at(-1);
 	if (parts.every((part) => part?.uuid) && last?.uuid
-		&& digestMessage({ ...step.emitted.template, content: parts.flatMap((part) => part!.content) }) === step.emitted.digest) {
+		&& digestMessage({ ...step.emitted.template, content: parts.flatMap((part) => part!.content) }, step.emitted.template.provider) === step.emitted.digest) {
 		c.recording.completeAssistant(step.emitted.index, last.uuid);
 	} else debug(`recording gap: emitted assistant is not fully covered by completed SDK messages (${step.emitted.ids.join(",")})`);
 }
@@ -2017,8 +2038,13 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 	// transformContext after turn_start, so ctx.getSystemPrompt() is not the head.
 	let promptCapture: PromptCapture | undefined;
 	let systemPromptAppend: string | undefined;
+	let profile: BridgeProfile;
 	try {
 		traceAssertReady();
+		// Which account serves this query: the registered provider id on the model
+		// picks the profile, the profile picks the child CLAUDE_CONFIG_DIR and the
+		// session store the tracked CC session lives in.
+		profile = profileForProvider(model.provider, providerSettings);
 		promptCapture = promptCaptures.resolveOrDerive(context.systemPrompt);
 		systemPromptAppend = promptCapture
 			? projectPromptCapture(promptCapture, {
@@ -2026,10 +2052,11 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 			})
 			: undefined;
 	} catch (err) {
-		// resolveOrDerive and projectPromptCapture throw to stop a turn that would lose
-		// its instructions or leak pi's harness text. Report it on the stream, as pi-ai's
-		// provider contract expects, so any caller — not only pi's agent loop, which
-		// catches a throw — sees a failed turn rather than a synchronous exception.
+		// resolveOrDerive, projectPromptCapture and profileForProvider throw to stop
+		// a turn that would lose its instructions, leak pi's harness text, or run on
+		// the wrong account. Report it on the stream, as pi-ai's provider contract
+		// expects, so any caller — not only pi's agent loop, which catches a throw —
+		// sees a failed turn rather than a synchronous exception.
 		diagDump("prompt_capture_unresolved", {
 			promptChars: context.systemPrompt?.length ?? 0,
 			knownKeys: promptCaptures.size,
@@ -2039,11 +2066,12 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 		return failBeforeQuery(err);
 	}
 
+	const profileClaudeDir = effectiveClaudeDir(profile);
 	queryCtx.piSessionId = options?.sessionId ?? null;
 	queryCtx.resetTurnState(model);
 	claimCurrentPiStream(stream, "fresh-query", queryCtx, options);
 	activeQueryContexts.add(queryCtx);
-	let createdBeforeLaunch: { id: string; cwd: string } | undefined;
+	let createdBeforeLaunch: { id: string; cwd: string; claudeDir?: string } | undefined;
 	void (async () => {
 		await waitForSessionWriter(sessionStateFor(queryCtx.piSessionId)?.ccSessionId, options?.signal);
 		if (queryCtx.discarded) return;
@@ -2060,13 +2088,13 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 		// Read before the consume below: with no query parked (an overflow retried
 		// after compaction), the session's mark is the only sign of the rewrite.
 		const historyRewritten = rewrittenUnderQuery || (piSessionId !== null && historyRewrittenBySession.has(piSessionId));
-		const syncResult = syncSharedSession(context.messages, cwd, customToolNameToSdk, cliModel, piSessionId, traceCallId);
-		if (syncResult.created) createdBeforeLaunch = { id: syncResult.targetSessionId, cwd };
+		const syncResult = syncSharedSession(context.messages, cwd, customToolNameToSdk, cliModel, piSessionId, traceCallId, piSessionId != null, false, profile);
+		if (syncResult.created) createdBeforeLaunch = { id: syncResult.targetSessionId, cwd, claudeDir: profileClaudeDir };
 		// This query starts from the history pi has now: consume this session's
 		// armed rewrite — a sibling pi session's stays armed for its own queries.
 		if (piSessionId) historyRewrittenBySession.delete(piSessionId);
 		const { sessionId: resumeSessionId } = syncResult;
-		const recording = queryCtx.recording = new LiveRecording(syncResult.recorded, nonSystemMessages(context.messages));
+		const recording = queryCtx.recording = new LiveRecording(syncResult.recorded, nonSystemMessages(context.messages), profile.providerId);
 		const promptBlocks = extractUserPromptBlocks(context.messages);
 		let promptText = extractUserPrompt(context.messages) ?? "";
 
@@ -2147,7 +2175,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 			kind: "provider", callId: traceCallId, piSessionId, reentrant: isReentrant, resume: resumeSessionId ?? null,
 			model: cliModel, effort: effort ?? null, servedToolNames: Object.fromEntries(customToolNameToSdk), mcpTools: mcpTools.map((t) => t.name),
 			signal: traceSignalId(options?.signal), digests: { systemPromptAppend },
-		}, ccChildEnv(options?.env));
+		}, ccChildEnv(options?.env, process.env, profile));
 		const cliDebug = makeCliDebugOptions("provider");
 		const childProcess = new QueryProcess(cliDebug.stderr);
 		const queryOptions: NonNullable<Parameters<typeof query>[0]["options"]> = {
@@ -2194,6 +2222,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 
 		debug("provider: fresh query",
 			`model=${cliModel} msgs=${context.messages.length} tools=${mcpTools.length}`,
+			`profile=${profile.providerId}${profile.configDir ? ` configDir=${profile.configDir}` : ""}`,
 			`resume=${resumeSessionId?.slice(0, 8) ?? "none"} effort=${effort ?? "default"}`,
 			`ctxFiles=${promptCapture?.contextFiles.length ?? 0} strictMcp=${strictMcpConfigEnabled}`,
 			`prompt=${promptText.slice(0, 60)}${promptBlocks ? " [+images]" : ""}`);
@@ -2215,7 +2244,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 			stopWriting();
 			childProcess.terminate();
 			await childProcess.exited;
-			if (syncResult.created) deleteSession(syncResult.targetSessionId, cwd, process.env.CLAUDE_CONFIG_DIR);
+			if (syncResult.created) deleteSession(syncResult.targetSessionId, cwd, profileClaudeDir);
 			if (sessionWriters.get(syncResult.targetSessionId) === childProcess.exited) sessionWriters.delete(syncResult.targetSessionId);
 			throw error;
 		}
@@ -2230,6 +2259,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 			stopWriting();
 			if (!syncResult.writable || sessionStateFor(piSessionId) !== expectedState || (syncResult.created && !recording.hasProgress)) return;
 			const state: SessionState = { ...copyRecording(recording.recorded), ccSessionId: syncResult.targetSessionId, cwd, model: cliModel,
+				...(profile.providerId !== PROVIDER_ID ? { providerId: profile.providerId } : {}),
 				dirtyTail: dirty || queryCtx.historyStale || recording.hasGaps };
 			setSessionStateFor(piSessionId, state);
 			expectedState = unsaved = state;
@@ -2363,13 +2393,13 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 				stopWriting();
 				try { await persistRecording(); }
 				finally {
-					if (syncResult.created && !recording.hasProgress) deleteSession(syncResult.targetSessionId, cwd, process.env.CLAUDE_CONFIG_DIR);
+					if (syncResult.created && !recording.hasProgress) deleteSession(syncResult.targetSessionId, cwd, profileClaudeDir);
 					if (sessionWriters.get(syncResult.targetSessionId) === childProcess.exited) sessionWriters.delete(syncResult.targetSessionId);
 				}
 			});
 
 	})().catch((error) => {
-		if (createdBeforeLaunch) deleteSession(createdBeforeLaunch.id, createdBeforeLaunch.cwd, process.env.CLAUDE_CONFIG_DIR);
+		if (createdBeforeLaunch) deleteSession(createdBeforeLaunch.id, createdBeforeLaunch.cwd, createdBeforeLaunch.claudeDir);
 		queryCtx.promptStream?.fail(error instanceof Error ? error : new Error(errorMessage(error)));
 		queryCtx.promptStream = null;
 		if (queryCtx.discarded) return;
@@ -2408,14 +2438,18 @@ async function promptAndWait(
 	const model = resolveModel(requestedModel);
 	const modelId = model?.id ?? requestedModel;
 	const cliModel = model ? claudeCodeModelId(model, longContextSettings) : modelId;
-
 	// AskClaude reads the provider mirror but never writes it or appends to
 	// its file. Same-model calls fork the last valid boundary; other models import.
+	// It follows the profile owning the session it may resume; with no tracked
+	// session (or in isolated mode) it uses the default account.
 	const askClaudeSessionId = options?.piSessionId ?? null;
 	const traceQueryId = traceId("askclaude");
-	await waitForSessionWriter(sessionStateFor(askClaudeSessionId)?.ccSessionId, signal);
+	const askState = options?.isolated ? null : sessionStateFor(askClaudeSessionId);
+	const profile = profileForProvider(askState?.providerId, providerSettings);
+	const profileClaudeDir = effectiveClaudeDir(profile);
+	await waitForSessionWriter(askState?.ccSessionId, signal);
 	const contextWithPrompt = [...(options?.context ?? []), { role: "user" as const, content: prompt, timestamp: Date.now() }];
-	const sync = syncSharedSession(contextWithPrompt, cwd, undefined, cliModel, options?.isolated ? null : askClaudeSessionId, traceQueryId, false, !options?.isolated);
+	const sync = syncSharedSession(contextWithPrompt, cwd, undefined, cliModel, options?.isolated ? null : askClaudeSessionId, traceQueryId, false, !options?.isolated, profile);
 	const resumeSessionId = sync.sessionId;
 
 	// Mode → disallowed tools
@@ -2450,7 +2484,7 @@ async function promptAndWait(
 
 	debug("askClaude:",
 		`mode=${mode} model=${modelId} cliModel=${cliModel} effort=${effort ?? "default"}`,
-		`isolated=${options?.isolated ?? false} resume=${resumeSessionId?.slice(0, 8) ?? "none"}`,
+		`profile=${profile.providerId} isolated=${options?.isolated ?? false} resume=${resumeSessionId?.slice(0, 8) ?? "none"}`,
 		`skills=${Boolean(skillsBlock)} promptLen=${prompt.length}`);
 
 	// skills: [] suppresses Claude Code's own skill listing, a system-reminder naming every
@@ -2466,7 +2500,7 @@ async function promptAndWait(
 		prompt,
 		options: {
 			cwd,
-			env: traceQueryStart(traceQueryId, { kind: "askclaude", piSessionId: askClaudeSessionId, resume: resumeSessionId, model: cliModel, mode, isolated: Boolean(options?.isolated) }, ccChildEnv()),
+			env: traceQueryStart(traceQueryId, { kind: "askclaude", piSessionId: askClaudeSessionId, resume: resumeSessionId, model: cliModel, mode, isolated: Boolean(options?.isolated) }, ccChildEnv(undefined, process.env, profile)),
 			permissionMode: "bypassPermissions",
 			settings: { ...claudeCodeSettings(providerSettings), claudeMdExcludes: CLAUDE_MD_EXCLUDES },
 			skills: [],
@@ -2491,7 +2525,7 @@ async function promptAndWait(
 		stopWriting();
 		childProcess.terminate();
 		await childProcess.exited;
-		if (sync.created) deleteSession(sync.targetSessionId, cwd, process.env.CLAUDE_CONFIG_DIR);
+		if (sync.created) deleteSession(sync.targetSessionId, cwd, profileClaudeDir);
 		if (sessionWriters.get(sync.targetSessionId) === childProcess.exited) sessionWriters.delete(sync.targetSessionId);
 		throw error;
 	}
@@ -2585,7 +2619,7 @@ async function promptAndWait(
 		sdkQuery.close();
 		childProcess.close();
 		await childProcess.exited;
-		if (sync.created && !madeProgress) deleteSession(sync.targetSessionId, cwd, process.env.CLAUDE_CONFIG_DIR);
+		if (sync.created && !madeProgress) deleteSession(sync.targetSessionId, cwd, profileClaudeDir);
 		if (sessionWriters.get(sync.targetSessionId) === childProcess.exited) sessionWriters.delete(sync.targetSessionId);
 	}
 }
@@ -2742,7 +2776,8 @@ export default function (pi: ExtensionAPI) {
 	// Set it on the execution copy pi hands tool_call handlers, not in the stored call, so
 	// pi's history keeps the arguments CC sent and a rebuild matches CC's records (#203).
 	pi.on("tool_call", (event, ctx) => {
-		if (isToolCallEventType("bash", event) && event.input.timeout == null && ctx.model?.provider === PROVIDER_ID) {
+		if (isToolCallEventType("bash", event) && event.input.timeout == null
+			&& (ctx.model?.provider === PROVIDER_ID || ctx.model?.provider?.startsWith(`${PROVIDER_ID}-`) || ctx.model?.baseUrl === "claude-bridge")) {
 			event.input.timeout = 120;
 		}
 	});
@@ -2783,10 +2818,22 @@ export default function (pi: ExtensionAPI) {
 		// Context models (toBridgeContext normalizes at the stream entry points).
 		streamSimple: streamClaudeAgentSdk as any,
 	};
+	// One provider per configured account profile, sharing the same baseUrl so
+	// baseUrl-keyed compact takeover and AskClaude guards cover all profiles.
+	const registerAllProviders = () => {
+		pi.registerProvider(PROVIDER_ID, providerConfig);
+		for (const p of extraProfiles(providerSettings)) {
+			pi.registerProvider(p.providerId, {
+				...providerConfig,
+				models: labelModels(registeredModels, p.label!),
+			});
+			debug(`provider: registered profile provider ${p.providerId} (${p.configDir ?? "default resolution"})`);
+		}
+	};
 	if (!g[ACTIVE_STREAM_SIMPLE_KEY]) {
 		// First instance: store our streamSimple and register.
 		g[ACTIVE_STREAM_SIMPLE_KEY] = streamClaudeAgentSdk;
-		pi.registerProvider(PROVIDER_ID, providerConfig);
+		registerAllProviders();
 	} else {
 		// Later instance: register only if this session's registry lacks the provider.
 		debug(`provider: deferring registration decision to session_start (module=${moduleInstanceId})`);
@@ -2796,7 +2843,7 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			debug(`provider: registry lacks ${PROVIDER_ID}, registering (module=${moduleInstanceId})`);
-			pi.registerProvider(PROVIDER_ID, providerConfig);
+			registerAllProviders();
 		});
 	}
 

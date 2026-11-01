@@ -2,7 +2,7 @@
 // an intentional import omission, never an unacknowledged live message.
 import type { Message as PiMessage } from "@earendil-works/pi-ai";
 import { repairWithOrigin, type Session, type ContentBlock, type UserContentBlock } from "cc-session-io";
-import { convertPiMessages } from "./convert.js";
+import { convertPiMessages, PROVIDER_ID } from "./convert.js";
 import { digestMessage, digestMessages } from "./message-digests.js";
 import { placeCarriedAttachments, type CarriedAttachment } from "./attachments.js";
 
@@ -17,6 +17,11 @@ export interface SessionState extends Recording {
 	cwd: string;
 	model: string;
 	dirtyTail: boolean;
+	// Provider id of the profile whose CLAUDE_CONFIG_DIR this CC session file
+	// lives under (undefined = default profile, incl. pre-profile states). A
+	// query on a different profile can neither resume nor delete this file —
+	// its config dir cannot see it, so a mismatch forces a rotated REBUILD.
+	providerId?: string;
 }
 
 /** A recording that breaks the slot invariants; persisted state rejects only this. */
@@ -59,8 +64,14 @@ function updatePendingTools(pending: Set<string>, message: PiMessage): void {
 
 /** Emit the repaired messages ourselves: importMessages hides the write mapping
  * and can emit two records for a mixed user message. Track the actual writes. */
-export function importHistory(session: Session, messages: PiMessage[], names?: Map<string, string>, carried: readonly CarriedAttachment[] = []): Recording {
-	const converted = convertPiMessages(messages, names);
+export function importHistory(
+	session: Session,
+	messages: PiMessage[],
+	names?: Map<string, string>,
+	carried: readonly CarriedAttachment[] = [],
+	thinkingProviderId: string = PROVIDER_ID,
+): Recording {
+	const converted = convertPiMessages(messages, names, thinkingProviderId);
 	const repaired = repairWithOrigin(converted.anthropicMessages);
 	const placed = placeCarriedAttachments(carried, repaired.messages);
 	const writes: { uuid: string; sources: number[]; pending: number }[] = [];
@@ -93,7 +104,7 @@ export function importHistory(session: Session, messages: PiMessage[], names?: M
 		for (const attachment of placed.filter((a) => a.afterIndex === i)) emit(session.addAttachment(attachment.attachment), sources);
 		previousSources = sources;
 	}
-	const recorded: Recording = { digests: digestMessages(messages), uuids: [], cuttable: [] };
+	const recorded: Recording = { digests: digestMessages(messages, thinkingProviderId), uuids: [], cuttable: [] };
 	let boundary = -1;
 	// Repair closes CC's batches with synthetic results, but only a real pi
 	// result closes the logical prefix: a later suffix must retain its call.
@@ -138,9 +149,11 @@ export class LiveRecording {
 	private outstanding = new Set<string>();
 	private nextIndex: number;
 	private previousUuid: string | undefined;
-	constructor(recorded?: Recording, messages: PiMessage[] = []) {
+	private thinkingProviderId: string;
+	constructor(recorded?: Recording, messages: PiMessage[] = [], thinkingProviderId: string = PROVIDER_ID) {
 		this.recorded = copyRecording(recorded);
 		this.nextIndex = this.recorded.digests.length;
+		this.thinkingProviderId = thinkingProviderId;
 		for (const message of messages.slice(0, this.nextIndex)) updatePendingTools(this.outstanding, message);
 	}
 	/** Live equality includes pending slots: a missing acknowledgement neither
@@ -149,7 +162,7 @@ export class LiveRecording {
 		if (this.duplicated || messages.length < this.nextIndex) return false;
 		for (let i = 0; i < this.nextIndex; i++) {
 			const digest = this.recorded.digests[i] ?? this.slots.get(i)?.digest;
-			if (digest === undefined || digestMessage(messages[i]) !== digest) return false;
+			if (digest === undefined || digestMessage(messages[i], this.thinkingProviderId) !== digest) return false;
 		}
 		return true;
 	}
@@ -162,7 +175,7 @@ export class LiveRecording {
 		for (let i = start; i < messages.length; i++) {
 			if (messages[i].role !== "user") continue;
 			first = Math.min(first, i);
-			const digest = digestMessage(messages[i]);
+			const digest = digestMessage(messages[i], this.thinkingProviderId);
 			const existing = this.slots.get(i);
 			if (i < this.recorded.digests.length || (existing && (existing.digest !== digest || existing.uuid))) overlaps = true;
 			else if (existing) bound.push({ index: i, slot: existing });
@@ -208,7 +221,7 @@ export class LiveRecording {
 		for (let i = this.recorded.digests.length; i < messages.length; i++) {
 			const message = messages[i];
 			if (message.role !== "toolResult" || this.slots.has(i)) continue;
-			this.slots.set(i, { digest: digestMessage(message), uuid: this.resultUuids.get(message.toolCallId), toolCalls: [], resultId: message.toolCallId });
+			this.slots.set(i, { digest: digestMessage(message, this.thinkingProviderId), uuid: this.resultUuids.get(message.toolCallId), toolCalls: [], resultId: message.toolCallId });
 		}
 		this.nextIndex = Math.max(this.nextIndex, messages.length);
 		this.flush();

@@ -20,7 +20,7 @@ import { QueryContext } from "../src/query-state.js";
 
 const { __test } = await import("../src/index.js");
 
-const fakeModel = { api: "anthropic-messages", provider: "anthropic", id: "test-model" };
+const fakeModel = { api: "anthropic-messages", provider: "claude-bridge", id: "test-model" };
 const toolMap = new Map([["mcp__custom-tools__bash", "bash"]]);
 
 function fakeStream() {
