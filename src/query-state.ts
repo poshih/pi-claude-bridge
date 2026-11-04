@@ -21,6 +21,9 @@ export interface AssistantStep {
 	content: AssistantMessage["content"];
 	uuid?: string;
 	seen: Set<string>;
+	/** tool_use ids seen before the step was emitted that map to no pi tool.
+	 * Claude Code answers those calls itself, so pi never sees them. */
+	ccOnlyCalls: string[];
 	emitted?: { digest: string; index: number; template: AssistantMessage; ids: string[] };
 }
 

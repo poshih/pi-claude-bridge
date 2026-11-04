@@ -1219,11 +1219,17 @@ function recordAssistantEmission(c: QueryContext): void {
 		return;
 	}
 	let step = c.assistantSteps.get(id);
-	if (!step) c.assistantSteps.set(id, step = { content: [], seen: new Set() });
+	if (!step) c.assistantSteps.set(id, step = { content: [], seen: new Set(), ccOnlyCalls: [] });
 	if (!step.emitted) {
 		const digest = digestMessage(output, output.provider);
 		const toolCalls = output.content.filter((b) => b.type === "toolCall").map((b) => b.id);
 		const ids = c.turnAssistantIds.length ? [...c.turnAssistantIds] : [id];
+		// Calls Claude Code answered itself are absent from pi's output, yet the
+		// recording needs them (LiveRecording.ccOnlyCall).
+		for (const apiId of ids) {
+			const part = c.assistantSteps.get(apiId);
+			if (part) toolCalls.push(...part.ccOnlyCalls);
+		}
 		step.emitted = { digest, index: c.recording.assistant(digest, toolCalls, undefined, output.content.length > 0), template: { ...output, content: [] }, ids };
 		for (const apiId of ids) {
 			const part = c.assistantSteps.get(apiId);
@@ -1257,7 +1263,7 @@ function tapRecording(message: SDKMessage, names: Map<string, string>, c: QueryC
 	if (message.type !== "assistant" || message.parent_tool_use_id !== null || message.message.model === "<synthetic>" || message.aborted) return;
 	const id = message.message.id;
 	let step = c.assistantSteps.get(id);
-	if (!step) c.assistantSteps.set(id, step = { content: [], seen: new Set() });
+	if (!step) c.assistantSteps.set(id, step = { content: [], seen: new Set(), ccOnlyCalls: [] });
 	if (step.seen.has(message.uuid)) return;
 	step.seen.add(message.uuid);
 	if (!step.emitted) c.lastAssistantMessageId = id;
@@ -1267,6 +1273,9 @@ function tapRecording(message: SDKMessage, names: Map<string, string>, c: QueryC
 		else if (block.type === "tool_use") {
 			const name = piToolNameFor(block.name, names);
 			if (name) step.content.push({ type: "toolCall", id: block.id, name, arguments: mapToolArgs(name, block.input as Record<string, unknown>) } as AssistantMessage["content"][number]);
+			// Claude Code answers this call itself: pi never sees it, but the recording must.
+			else if (step.emitted) c.recording.ccOnlyCall(step.emitted.index, block.id);
+			else step.ccOnlyCalls.push(block.id);
 		}
 	}
 	step.uuid = message.uuid;

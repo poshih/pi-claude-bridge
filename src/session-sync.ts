@@ -147,6 +147,8 @@ export class LiveRecording {
 	}
 	private resultUuids = new Map<string, string>();
 	private outstanding = new Set<string>();
+	/** Index of the slot whose flush last cleared outstanding: the open batch starts there. */
+	private batchStart = 0;
 	private nextIndex: number;
 	private previousUuid: string | undefined;
 	private thinkingProviderId: string;
@@ -217,6 +219,25 @@ export class LiveRecording {
 		if (slot) slot.uuid = uuid;
 		this.flush();
 	}
+	/** A call of the assistant at `index` that Claude Code answers itself, so pi
+	 * never sees it or its result. CC parents each tool_result to its own
+	 * tool_use record and chains one message's tool_use records, so the main
+	 * parent chain continues through the result of the message's last call. When
+	 * that is this call, every pi result of the batch is a side branch; when the
+	 * assistant has no pi call, a cut there keeps a call without its result. No pi
+	 * result closes the id, so the batch stays uncuttable until the next assistant
+	 * resets it: a cut may land a batch earlier, never on a side branch. */
+	ccOnlyCall(index: number, id: string): void {
+		const slot = this.slots.get(index);
+		if (slot) {
+			slot.toolCalls.push(id);
+			return;
+		}
+		// Seen after its assistant was recorded: withdraw the cut points recorded
+		// since, and hold its batch open if it still is.
+		for (let i = index; i < this.recorded.cuttable.length; i++) this.recorded.cuttable[i] = false;
+		if (index >= this.batchStart) this.outstanding.add(id);
+	}
 	results(messages: PiMessage[]): void {
 		for (let i = this.recorded.digests.length; i < messages.length; i++) {
 			const message = messages[i];
@@ -236,7 +257,10 @@ export class LiveRecording {
 			const i = this.recorded.digests.length;
 			const slot = this.slots.get(i);
 			if (!slot?.uuid) break;
-			if (slot.resetTools) this.outstanding.clear();
+			if (slot.resetTools) {
+				this.outstanding.clear();
+				this.batchStart = i;
+			}
 			for (const id of slot.toolCalls) this.outstanding.add(id);
 			if (slot.resultId) this.outstanding.delete(slot.resultId);
 			// Store each live slot's own anchor. Stream acknowledgement order is
