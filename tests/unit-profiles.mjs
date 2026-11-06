@@ -164,12 +164,12 @@ describe("thinking replay across profiles", () => {
 	const blockTypes = (msgs) => msgs[1].content.map((b) => b.type);
 
 	it("replays thinking for the same profile's provider id", () => {
-		const { anthropicMessages } = convertPiMessages(history, undefined, PROVIDER_ID);
+		const { anthropicMessages } = convertPiMessages(history, undefined, undefined, PROVIDER_ID);
 		assert.deepEqual(blockTypes(anthropicMessages), ["thinking", "text"]);
 	});
 
 	it("drops thinking when a different profile rebuilds the history", () => {
-		const { anthropicMessages } = convertPiMessages(history, undefined, "claude-bridge-work");
+		const { anthropicMessages } = convertPiMessages(history, undefined, undefined, "claude-bridge-work");
 		assert.deepEqual(blockTypes(anthropicMessages), ["text"]);
 	});
 });
@@ -209,7 +209,7 @@ describe("syncSharedSession profile keying", () => {
 			// profile guard this REUSEs — and the work-account CC child then fails
 			// with "No conversation found" because its config dir can't see the file.
 			const messages = [...priors, userMsg("next question")];
-			const result = __test.syncSharedSession(messages, cwd, undefined, "sonnet", "pi", undefined, true, false, WORK);
+			const result = __test.syncSharedSession(messages, cwd, undefined, "sonnet", "pi", undefined, "", WORK);
 
 			assert.notEqual(result.sessionId, null);
 			assert.notEqual(result.sessionId, tracked.sessionId, "must not resume a foreign profile's session id");
@@ -226,7 +226,7 @@ describe("syncSharedSession profile keying", () => {
 		try {
 			const priors = [userMsg("hi"), assistantMsg("hello")];
 			const messages = [...priors, userMsg("next question")];
-			const first = __test.syncSharedSession(messages, cwd, undefined, "sonnet", "pi", undefined, true, false, WORK);
+			const first = __test.syncSharedSession(messages, cwd, undefined, "sonnet", "pi", undefined, "", WORK);
 			assert.notEqual(first.sessionId, null);
 			__test.setSharedSession("pi", {
 				...first.recorded,
@@ -234,10 +234,11 @@ describe("syncSharedSession profile keying", () => {
 				cwd,
 				model: "sonnet",
 				providerId: WORK.providerId,
+				promptDigest: "",
 				dirtyTail: false,
 			});
 
-			const again = __test.syncSharedSession(messages, cwd, undefined, "sonnet", "pi", undefined, true, false, WORK);
+			const again = __test.syncSharedSession(messages, cwd, undefined, "sonnet", "pi", undefined, "", WORK);
 			assert.equal(again.sessionId, first.sessionId, "same profile with unchanged history must resume");
 			assert.equal(again.created, false);
 		} finally {
@@ -255,7 +256,7 @@ describe("syncSharedSession profile keying", () => {
 			__test.setSharedSession("pi", state);
 
 			const messages = [...priors, userMsg("next question")];
-			const result = __test.syncSharedSession(messages, cwd, undefined, "sonnet", "pi");
+			const result = __test.syncSharedSession(messages, cwd, undefined, "sonnet", "pi", undefined, "");
 			assert.equal(result.sessionId, tracked.sessionId, "default profile must keep resuming pre-profile sessions");
 			assert.equal(result.created, false);
 		} finally {

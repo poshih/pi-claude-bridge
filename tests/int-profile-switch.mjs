@@ -70,8 +70,8 @@ try {
 	// resuming the old id under another profile is exactly the cross-account
 	// failure mode this feature exists to prevent.
 	const debugLog = readFileSync(harness.DEBUG_LOG, "utf8");
-	if (!debugLog.includes("rotated-profile")) {
-		fail("debug log shows no rotated-profile rebuild — the switch resumed or preserved the old profile's session");
+	if (!debugLog.includes("reason=profile-changed")) {
+		fail("debug log shows no profile-changed rebuild — the switch resumed or preserved the old profile's session");
 	}
 
 	if (!process.exitCode) console.log("PASS");
