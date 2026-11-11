@@ -65,6 +65,8 @@ the footnote below the table).
 | `claude-opus-4-6[1m]`    | 429              | 1M              | 1M               | 1M              |
 | `claude-fable-5`          | 429§             | 1M              | —                | —               |
 | `claude-fable-5[1m]`     | 429§             | 1M              | —                | —               |
+| `claude-fable-5-2`        | —                | —               | 200K             | —               |
+| `claude-fable-5-2[1m]`   | —                | —               | 1M               | —               |
 | `claude-sonnet-5`         | 1M§              | 1M              | —                | —               |
 | `claude-sonnet-5[1m]`    | 1M               | 1M              | —                | —               |
 | `claude-sonnet-4-6`       | 200K             | 200K            | 200K             | 200K            |
@@ -76,7 +78,7 @@ Raw runs: `.test-output/context-size/{pro,max}-2026-06-26T21-*.json`,
 Opus 5.5 `.test-output/context-size/max-2026-09-23T13-50-08-107Z.json`,
 Sonnet 5.5 `.test-output/context-size/max-2026-09-28T18-33-28-340Z.json`
 (Pro credits on) and `.test-output/context-size/pro-2026-09-28T18-56-52-762Z.json`
-(Pro credits off)
+(Pro credits off), Fable 5.2 `.test-output/context-size/max-2026-11-11T04-53-08-550Z.json`
 
 `—` = not yet tested in that condition. Max-credits-on matched Pro-credits-on
 for every cell tested in both (shown for completeness). Opus 5.5 served 1M from
@@ -94,6 +96,14 @@ off, so the June Pro-credits-off bare cells of 200K for sonnet-5 and opus-4-8
 are stale — a backend change, not an entitlement effect. Two exceptions:
 `fable-5` is now fully credits-gated on Pro (§ below), and the 4-6 models
 keep their `[1m]` credits gate (`PLAN_GATED_ONE_M` still required).
+
+Measured 2026-11-11, Max without Extra Usage (SDK 0.3.308, CC 2.1.308), going by
+`--models claude-fable-5-2`: the bare id serves 200K with a 32K output cap,
+the `[1m]` id serves 1M with a 128K output cap — so on Fable 5.2 the suffix buys
+the window and the larger output cap together, unlike Opus 4.7/5.5 where bare
+already serves 1M. `MEASURED_ONE_M` therefore requests `[1m]`. Only the default
+account was probed; Account 2 is a separate subscription and a plan change there
+wants its own run.
 
 † **Inferred, not directly measured.** The Pro-credits-off run predates
 error-field capture; its three rejected `[1m]` rows have no recorded HTTP status

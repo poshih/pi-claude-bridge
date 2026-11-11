@@ -2,6 +2,8 @@
 
 ## UNRELEASED
 
+- **Add: Claude Fable 5.2 with 1M context** — Measured on Max (SDK 0.3.308): the bare id serves 200K with a 32K output cap, `[1m]` serves 1M with a 128K output cap, so the bridge now requests `[1m]` for it. Fable 5.2 needs pi-ai's catalog to list it, so run `/model` after updating `@earendil-works/pi-ai`.
+
 - **Add: profile-aware providers for multiple Claude Code accounts (#57, based on #60 by @ordinath)** — Each entry in `provider.profiles` registers a `claude-bridge-<slug>` provider pinned to its own `CLAUDE_CONFIG_DIR`, keeping child environments, session stores, and thinking signature replays isolated per account.
 - **Fix: preserve provider integrations across the upstream refresh** — Account binding, Claude Code-only tool boundaries and asynchronous Pi payload hooks remain effective with the updated environment and session-sync APIs.
 - **Breaking: AskClaude moved to its own package** — Run `pi install npm:pi-claude-bridge-askclaude` if you want to keep using the AskClaude tool.

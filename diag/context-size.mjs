@@ -8,6 +8,8 @@
 // saved JSON/MD lets you compare served context sizes across plans and model ids.
 //
 //   node diag/context-size.mjs pro        # current tier label (pro | max)
+//   node diag/context-size.mjs max --models claude-fable-5-2,claude-opus-5
+//                                         # probe only the ids named
 //   node diag/context-size.mjs --compare  # diff latest pro-* vs max-* JSON
 //
 // Uses the same subscription OAuth the bridge uses (do NOT set ANTHROPIC_API_KEY).
@@ -25,7 +27,7 @@ const DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OUTDIR = join(DIR, ".test-output", "context-size");
 mkdirSync(OUTDIR, { recursive: true });
 
-const MODELS = ["claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-fable-5", "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-4-5"];
+const MODELS = ["claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-fable-5", "claude-fable-5-2", "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-4-5"];
 const VARIANTS = ["bare", "1m"];
 const PER_CALL_MS = 120_000;
 const PROMPT = 'Reply with just the word "yes".';
@@ -114,26 +116,29 @@ function mdTable(rows) {
 	const body = rows.map((r) => {
 		const [m, v] = r.requestedId.includes("[1m]") ? [r.requestedId.replace("[1m]", ""), "[1m]"] : [r.requestedId, "bare"];
 		const served = (r.served ?? []).map((s) => `${s.servedModel}@${s.contextWindow}/${s.maxOutputTokens}`).join(" ") || "—";
+		// The served list can hold more than the requested model (Claude Code's own
+		// helper call); report the row for the id we asked for, never the helper's.
+		const own = (r.served ?? []).find((s) => s.servedModel === r.requestedId);
 		const errParts = [];
 		if (r.error) errParts.push(String(r.error));
 		if (r.apiErrorStatus != null) errParts.push(`http ${r.apiErrorStatus}`);
 		if (r.resultText && r.isError) errParts.push(`"${String(r.resultText).slice(0, 60)}"`);
 		if (r.errors?.length) errParts.push(r.errors.join("; "));
 		const err = errParts.join(" · ").slice(0, 120);
-		return `| ${m} | ${v} | ${r.requestedId} | ${r.status} | ${served} | ${r.served?.[0]?.contextWindow ?? "—"} | ${r.served?.[0]?.maxOutputTokens ?? "—"} | ${err} |`;
+		return `| ${m} | ${v} | ${r.requestedId} | ${r.status} | ${served} | ${own?.contextWindow ?? "—"} | ${own?.maxOutputTokens ?? "—"} | ${err} |`;
 	});
 	return [head, sep, ...body].join("\n");
 }
 
-async function run(plan) {
+async function run(plan, models) {
 	const combos = [];
-	for (const id of MODELS) for (const v of VARIANTS) combos.push(v === "1m" ? `${id}[1m]` : id);
+	for (const id of models) for (const v of VARIANTS) combos.push(v === "1m" ? `${id}[1m]` : id);
 	const rows = [];
 	for (const requestedId of combos) {
 		process.stdout.write(`  ${requestedId} ... `);
 		const r = await probe(requestedId);
 		rows.push(r);
-		const served = (r.served ?? []).map((s) => `${s.contextWindow}`).join(",") || "—";
+		const served = (r.served ?? []).find((s) => s.servedModel === r.requestedId)?.contextWindow ?? "—";
 		const errParts = [];
 		if (r.error) errParts.push(String(r.error).slice(0, 60));
 		if (r.apiErrorStatus != null) errParts.push(`http ${r.apiErrorStatus}`);
@@ -145,7 +150,7 @@ async function run(plan) {
 		plan, timestamp: new Date().toISOString(),
 		sdkVersion, claudeCodeVersion,
 		apiKeySet: !!process.env.ANTHROPIC_API_KEY,
-		models: MODELS, variants: VARIANTS,
+		models, variants: VARIANTS,
 		rows,
 	};
 	const jsonPath = join(OUTDIR, `${plan}-${stamp}.json`);
@@ -181,6 +186,19 @@ function compare() {
 	}
 }
 
+function selectedModels(argv) {
+	const i = argv.indexOf("--models");
+	if (i === -1) return MODELS;
+	const ids = (argv[i + 1] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+	const unknown = ids.filter((id) => !MODELS.includes(id));
+	if (ids.length === 0 || unknown.length) {
+		console.error(`--models needs comma-separated ids from: ${MODELS.join(", ")}${unknown.length ? ` (unknown: ${unknown.join(", ")})` : ""}`);
+		process.exit(1);
+	}
+	return ids;
+}
+
 const arg = process.argv[2];
 if (arg === "--compare") compare();
-else run(arg ?? "pro");
+else if (arg?.startsWith("--")) { console.error("usage: context-size.mjs [pro|max] [--models id,id] | --compare"); process.exit(1); }
+else run(arg ?? "pro", selectedModels(process.argv));
