@@ -183,7 +183,7 @@ export class PromptCaptures {
 				(m) => m.firstDivergent === systemPrompt.length && m.key.length > systemPrompt.length,
 			);
 			if (truncated) {
-				throw new Error(
+				throw new RefusedPromptError(
 					`prompt-capture: this ${systemPrompt.length}-char prompt is the ${truncated.key.length}-char capture recorded at `
 					+ `${truncated.source ?? "an unknown boundary"} with its final ${truncated.key.length - systemPrompt.length} chars missing. `
 					+ `That shape matches pi#5581: an extension-triggered idle turn (sendMessage with triggerTurn) skips before_agent_start, `
@@ -191,7 +191,7 @@ export class PromptCaptures {
 					+ `Workaround: when idle, send a user message instead of triggerTurn.`,
 				);
 			}
-			throw new Error(
+			throw new RefusedPromptError(
 				`prompt-capture: no capture for this ${systemPrompt.length}-char system prompt, and it embeds none of the ${this.captures.size} known. `
 				+ `Closest known match diverges at offset ${matches[0]?.firstDivergent ?? "?"} `
 				+ `(${matches.length ? matches[0].key.length : 0}-char key${matches[0]?.source ? `, last recorded at ${matches[0].source}` : ""}). `
@@ -208,6 +208,11 @@ export class PromptCaptures {
 		// projectCustom substitutes the embedded captures in place and preserves every
 		// byte between and around them.
 		return { assembledPrompt: systemPrompt, custom: systemPrompt, contextFiles: [], skills: [], inherited: embedded };
+	}
+
+	project(systemPrompt: string | undefined, toolNames: readonly string[]): PromptPart[] {
+		const c = this.resolveOrDerive(systemPrompt);
+		return c ? projectParts(c, { hasReadTool: toolNames.includes("read") }) : [];
 	}
 
 	get size(): number {
@@ -280,8 +285,9 @@ export const PI_PREAMBLE = "You are an expert coding assistant operating inside 
  *  rejects a system prompt carrying both, while either alone passes (issues #883, #88). */
 const ANTHROPIC_THIRD_PARTY_TRIGGERS = ["docs/custom-provider.md", "docs/packages.md"];
 
-/** One piece of the append, named so a refusal can say where it found the text. */
-type PromptPart = { label: string; text: string };
+export type PromptPart = { label: string; text: string };
+
+export class RefusedPromptError extends Error {}
 
 const SHARED_CAPTURES_KEY = Symbol.for("claude-bridge:promptCaptures");
 
@@ -294,11 +300,15 @@ export function sharedPromptCaptures(onDiagnose?: (diagnostic: PromptCaptureDiag
 	return (globals[SHARED_CAPTURES_KEY] ??= new PromptCaptures(256, onDiagnose));
 }
 
+export function joinParts(parts: readonly PromptPart[]): string | undefined {
+	return parts.length ? parts.map((p) => p.text).join("\n\n") : undefined;
+}
+
 export function projectPromptCapture(
 	capture: PromptCapture,
 	options: { hasReadTool: boolean },
 ): string | undefined {
-	return projectCapture(capture, options, new Set());
+	return joinParts(projectParts(capture, options));
 }
 
 /** File paths of the skills `capture`'s inherited prompts already list. */
@@ -321,40 +331,31 @@ function inheritedSkillPaths(capture: PromptCapture): Set<string> {
 	return paths;
 }
 
-function projectCapture(
-	capture: PromptCapture,
-	options: { hasReadTool: boolean },
-	visiting: Set<PromptCapture>,
-): string | undefined {
-	if (visiting.has(capture)) throw new Error("Cyclic prompt inheritance");
-	visiting.add(capture);
-	try {
-		const seenSkillPaths = inheritedSkillPaths(capture);
-		const ownSkills = capture.skills.filter((skill) => {
-			if (skill.disableModelInvocation || seenSkillPaths.has(skill.filePath)) return false;
-			seenSkillPaths.add(skill.filePath);
-			return true;
-		});
+// inheritedSkillPaths throws on a cycle before projectCustom recurses.
+function projectParts(capture: PromptCapture, options: { hasReadTool: boolean }): PromptPart[] {
+	const seenSkillPaths = inheritedSkillPaths(capture);
+	const ownSkills = capture.skills.filter((skill) => {
+		if (skill.disableModelInvocation || seenSkillPaths.has(skill.filePath)) return false;
+		seenSkillPaths.add(skill.filePath);
+		return true;
+	});
 
-		const custom = projectCustom(capture, options, visiting);
-		const parts: PromptPart[] = [];
-		const context = formatProjectContext(capture.contextFiles);
-		if (context) parts.push({ label: "the project context block", text: context });
-		const skills = renderSkillsBlock(ownSkills, options.hasReadTool);
-		if (skills) parts.push({ label: "the skills block", text: skills });
-		if (custom) parts.push({ label: "the custom prompt", text: custom });
-		if (capture.append) parts.push({ label: "the appended instructions", text: capture.append });
-		// pi's builder renders custom sections last, after `cwd` — the one built-in section
-		// with nothing portable to forward — so they follow the append here.
-		for (const [name, content] of Object.entries(capture.sections ?? {})) {
-			if (!content) continue;
-			parts.push({ label: `the ${name} section`, text: `<${name}>\n${content}\n</${name}>` });
-		}
-		assertSendablePrompt(parts, capture);
-		return parts.length > 0 ? parts.map((part) => part.text).join("\n\n") : undefined;
-	} finally {
-		visiting.delete(capture);
+	const custom = projectCustom(capture, options);
+	const parts: PromptPart[] = [];
+	const context = formatProjectContext(capture.contextFiles);
+	if (context) parts.push({ label: "the project context block", text: context });
+	const skills = renderSkillsBlock(ownSkills, options.hasReadTool);
+	if (skills) parts.push({ label: "the skills block", text: skills });
+	if (custom) parts.push({ label: "the custom prompt", text: custom });
+	if (capture.append) parts.push({ label: "the appended instructions", text: capture.append });
+	// pi's builder renders custom sections last, after `cwd` — the one built-in section
+	// with nothing portable to forward — so they follow the append here.
+	for (const [name, content] of Object.entries(capture.sections ?? {})) {
+		if (!content) continue;
+		parts.push({ label: `the ${name} section`, text: `<${name}>\n${content}\n</${name}>` });
 	}
+	assertSendablePrompt(parts, capture);
+	return parts;
 }
 
 function assertSendablePrompt(parts: readonly PromptPart[], capture: PromptCapture): void {
@@ -371,7 +372,7 @@ function assertSendablePrompt(parts: readonly PromptPart[], capture: PromptCaptu
 	}
 	if (findings.length === 0) return;
 
-	throw new Error([
+	throw new RefusedPromptError([
 		"prompt-capture: refusing to send this prompt. Claude Code's Anthropic path reads a request",
 		"  carrying pi's harness, or the phrase pair its subscription gate rejects, as a third-party",
 		"  app: it fails with 400 or is billed as extra usage.",
@@ -392,19 +393,39 @@ function preambleAtLineStart(text: string): number {
 	return -1;
 }
 
-function projectCustom(
-	capture: PromptCapture,
-	options: { hasReadTool: boolean },
-	visiting: Set<PromptCapture>,
-): string | undefined {
+function projectCustom(capture: PromptCapture, options: { hasReadTool: boolean }): string | undefined {
 	if (!capture.custom || capture.inherited.length === 0) return capture.custom;
 
 	let result = "";
 	let cursor = 0;
 	for (const edge of capture.inherited) {
 		result += capture.custom.slice(cursor, edge.start);
-		result += projectCapture(edge.parent, options, visiting) ?? "";
+		result += projectPromptCapture(edge.parent, options) ?? "";
 		cursor = edge.end;
 	}
 	return result + capture.custom.slice(cursor);
+}
+
+export const PROVIDER_VIEW = "prompt-capture:provider-view";
+
+type ProviderView =
+	| { kind: "rewritten"; preamble: { label: string }; parts: PromptPart[] }
+	| { kind: "refused"; message: string };
+
+type ProviderViewAsk = { model: { provider: string }; systemPrompt: string; activeTools: string[]; answer(view: ProviderView): void };
+
+export function providerViewAsk(d: unknown): ProviderViewAsk {
+	const a = d as { model?: { provider?: unknown }; systemPrompt?: unknown; activeTools?: unknown; answer?: unknown };
+	if (typeof a?.model?.provider === "string" && typeof a.systemPrompt === "string" && Array.isArray(a.activeTools)
+		&& a.activeTools.every((t) => typeof t === "string") && typeof a.answer === "function") return a as ProviderViewAsk;
+	throw new TypeError(`claude-bridge: malformed ${PROVIDER_VIEW} payload; expected { model: { provider }, systemPrompt, activeTools: string[], answer(view) }`);
+}
+
+export function providerView(captures: PromptCaptures, systemPrompt: string, toolNames: readonly string[]): ProviderView {
+	try {
+		return { kind: "rewritten", preamble: { label: "Claude Code's own instructions (added by Claude Code at start)" }, parts: captures.project(systemPrompt, toolNames) };
+	} catch (e) {
+		if (e instanceof RefusedPromptError) return { kind: "refused", message: e.message };
+		throw e;
+	}
 }

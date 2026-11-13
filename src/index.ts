@@ -22,11 +22,7 @@ import { deleteSessionState, loadSessionState, saveSessionState } from "./sessio
 import { newAssistantOutput, QueryContext, type AssistantStep } from "./query-state.js";
 import { makePromptStream, userMessage, type PromptStream } from "./prompt-stream.js";
 import { claudeCodeSettings, globalConfigPath, loadConfig, markStartupNoticeShown, type Config } from "./config.js";
-import {
-	projectPromptCapture,
-	sharedPromptCaptures,
-	type PromptCapture,
-} from "./prompt-capture.js";
+import { joinParts, PROVIDER_VIEW, providerView, providerViewAsk, sharedPromptCaptures } from "./prompt-capture.js";
 import { collectCarriedAttachments } from "./attachments.js";
 import { createToolServer } from "./mcp-server.js";
 import { nonSystemMessages, toBridgeContext } from "./transcript.js";
@@ -1786,23 +1782,14 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 	// Derive the key from the transcript replay (toBridgeContext), NOT from the
 	// recorded keys: under a forced prompt the transcript head is projected via
 	// transformContext after turn_start, so ctx.getSystemPrompt() is not the head.
-	let promptCapture: PromptCapture | undefined;
 	let systemPromptAppend: string | undefined;
 	let profile: BridgeProfile;
 	try {
 		traceAssertReady();
 		profile = profileForProvider(model.provider, providerSettings);
-		promptCapture = promptCaptures.resolveOrDerive(context.systemPrompt);
-		systemPromptAppend = promptCapture
-			? projectPromptCapture(promptCapture, {
-				hasReadTool: mcpTools.some((tool) => tool.name === "read"),
-			})
-			: undefined;
+		systemPromptAppend = joinParts(promptCaptures.project(context.systemPrompt, mcpTools.map((t) => t.name)));
 	} catch (err) {
-		// resolveOrDerive and projectPromptCapture throw to stop a turn that would lose
-		// its instructions or leak pi's harness text. Report it on the stream, as pi-ai's
-		// provider contract expects, so any caller — not only pi's agent loop, which
-		// catches a throw — sees a failed turn rather than a synchronous exception.
+		// pi-ai's provider contract: failures, refusals included, end the stream rather than throw.
 		diagDump("prompt_capture_unresolved", {
 			promptChars: context.systemPrompt?.length ?? 0,
 			knownKeys: promptCaptures.size,
@@ -1974,7 +1961,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 		debug("provider: fresh query",
 			`model=${cliModel} msgs=${context.messages.length} tools=${mcpTools.length}`,
 			`resume=${resumeSessionId?.slice(0, 8) ?? "none"} effort=${effort ?? "default"}`,
-			`ctxFiles=${promptCapture?.contextFiles.length ?? 0} strictMcp=${strictMcpConfigEnabled} ${sessionTag(queryCtx.piSessionId)}`,
+			`append=${systemPromptAppend?.length ?? 0} strictMcp=${strictMcpConfigEnabled} ${sessionTag(queryCtx.piSessionId)}`,
 			`prompt=${promptText.slice(0, 60)}${promptBlocks ? " [+images]" : ""}`);
 
 		// 3. Start SDK query and claim it for this context
@@ -2286,6 +2273,13 @@ export default function (pi: ExtensionAPI) {
 	// next before_agent_start — accepted: a stale skills list beats failing the turn.
 	pi.on("turn_start", (_event, ctx) => {
 		recordSystemPrompt("turn_start", ctx.getSystemPrompt(), lastSystemPromptOptions);
+	});
+	// Optional, like getAllTools: hosts that load pi extensions may lack the event bus.
+	pi.events?.on(PROVIDER_VIEW, (d) => {
+		const a = providerViewAsk(d);
+		if (a.model.provider === PROVIDER_ID || extraProfiles(providerSettings).some((p) => p.providerId === a.model.provider)) {
+			a.answer(providerView(promptCaptures, a.systemPrompt, a.activeTools));
+		}
 	});
 	pi.on("session_shutdown", (_event, ctx) => {
 		forgetSessionCwd(ctx.sessionManager.getSessionId());
