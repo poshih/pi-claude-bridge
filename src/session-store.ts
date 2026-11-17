@@ -94,7 +94,7 @@ export function saveSessionState(piSessionId: string, state: SessionState): void
 		ccSessionId: state.ccSessionId,
 		cwd: state.cwd,
 		model: state.model,
-		...(state.providerId && state.providerId !== "claude-bridge" ? { providerId: state.providerId } : {}),
+		...(state.providerId ? { providerId: state.providerId } : {}),
 		promptDigest: state.promptDigest,
 		digests: state.digests,
 		uuids: state.uuids,
