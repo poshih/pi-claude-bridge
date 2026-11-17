@@ -1,16 +1,36 @@
 # Changelog
 
-## UNRELEASED
-
-- **Add: Claude Fable 5.2 with 1M context** — Measured on Max (SDK 0.3.308): the bare id serves 200K with a 32K output cap, `[1m]` serves 1M with a 128K output cap, so the bridge now requests `[1m]` for it. Fable 5.2 needs pi-ai's catalog to list it, so run `/model` after updating `@earendil-works/pi-ai`.
-- **Add: answer prompt previews for bridge models** — A `prompt-capture:provider-view` event about a bridge model gets Claude Code's own instructions as a labelled placeholder plus the labelled parts the bridge appends, built by the code its requests use, or the refusal with its reason.
+## 0.14.0 — 2026-11-17
 
 - **Add: profile-aware providers for multiple Claude Code accounts (#57, based on #60 by @ordinath)** — Each entry in `provider.profiles` registers a `claude-bridge-<slug>` provider pinned to its own `CLAUDE_CONFIG_DIR`, keeping child environments, session stores, and thinking signature replays isolated per account.
-- **Fix: preserve provider integrations across the upstream refresh** — Account binding, Claude Code-only tool boundaries and asynchronous Pi payload hooks remain effective with the updated environment and session-sync APIs.
+- **Add: answer prompt previews for bridge models** — A `prompt-capture:provider-view` event about a bridge model answers with Claude Code's own instructions as a labelled placeholder and pi's prompt after it, whole. With `provider.systemPromptPreset: false` pi's prompt is the whole system prompt and the preview stays as-is.
+- **Fix: preserve provider integrations across the upstream refresh** — Account binding, Claude Code-only tool boundaries and asynchronous Pi payload hooks remain effective with the updated environment and session-sync APIs. The prompt-preview answer is built from the forwarded prompt; the prompt-capture registry, its projection and the system prompt guard are gone with upstream's whole-prompt forwarding.
+
+## 0.13.0 — 2026-11-16
+
+- **Add: new system prompt handling including option to suppress Claude Code system prompt (#112, #185)** — The bridge appends pi's prompt to Claude Code's preset as pi renders it (tools, rules, docs and context files included) instead of just selected parts. Set `provider.systemPromptPreset: false` to send pi's prompt alone, without Claude Code's preset. These changes simplify the code and remove a whole category of bugs: #71, #72, #153, #158, #178, #247, #249. Thanks @iamhucong and @jmtoepperwien. 
+- **Fix: tool calls rejected by Claude Code no longer hang the turn (#218)** — We now fail the turn if a tool call is rejected (e.g. because Claude Code permission hook blocked). Running tools are not canceled or undone. Unknown and wrong-case tool names are intentionally ignored so CC can retry itself. If CC sends invalid arguments it can now require a new user prompt to continue. Thanks @sonSunnoi.
+- **Add: Claude Mythos 5.2 and 5.1 with 1M context (#259)** — pi-ai doesn't list these access-gated models, so the bridge now adds them, cloned from the Fable releases they shipped beside. Measured at 1M on Max. Listed last in `/model`; requests fail on accounts without Mythos access. Thanks @borski.
+
+## 0.12.0 — 2026-11-10
+
+- **Add: Claude Fable 5.2 with 1M context** — Agent SDK bumped to 0.3.321 (Claude Code 2.1.321), which knows Fable 5.2; AskClaude's too.
+- **Bump: require pi ≥1.5.1** — Also for AskClaude.
+- **Remove: the system prompt guard** — pi 1.5's prompt no longer trips Anthropic's third-party billing check.
+- **Add: warn when an extension's per-request message keeps rewriting the prompt cache (#246)** — A message added to every request but never saved (for example from a `context` hook, as pi-todo-rail does) makes each request rewrite the whole cache; the bridge now says so once, quoting the message.
+- **Add: warn when Extra Usage is billed with plan limits left** — Claude Code's `overageInUse` without a reached plan limit, or an "out of extra usage" error with none, now points at the system prompt.
+
+## 0.11.0 — 2026-11-06
+
+- **Add: Claude Fable 5.2 with 1M context** — Measured on Max (SDK 0.3.308): the bare id serves 200K with a 32K output cap, `[1m]` serves 1M with a 128K output cap, so the bridge now requests `[1m]` for it. Fable 5.2 needs pi-ai's catalog to list it, so run `/model` after updating `@earendil-works/pi-ai`.
 - **Breaking: AskClaude moved to its own package** — Run `pi install npm:pi-claude-bridge-askclaude` if you want to keep using the AskClaude tool.
 - **Refactor: code simplification and removal of dead/duplicated code** — No change in behavior intended. Tool results are no longer serialized for the debug log when debug is off, and the package no longer depends on `pi-tui`, `typebox` or `change-case`.
 - **Fix: a Claude Code output style no longer reaches bridge turns (#220)** — The provider runs Claude Code with its default output style, so a custom `outputStyle` in `~/.claude/settings.json` no longer competes with pi's system prompt.
 - **Fix: a tool that failed with no output no longer breaks the session (#227)** — A rebuilt session sent the empty error result as-is, which the API rejects on every later turn. Empty results now get the same placeholder text Claude Code uses live. This also applies when AskClaude sends pi's conversation to Claude Code. Thanks @ShyftXero.
+- **Fix: JSON-encoded tool arguments no longer rebuild the session every prompt (#242)** — pi now gets the arguments as Claude Code converted them. Thanks @alppp.
+- **Fix: `--thinking off` turns thinking off (#152, #209)** — On models that allow it; Claude Code keeps it on for Haiku 5.5. Thanks @pcbeingused333.
+- **Fix: Claude Code env vars to prevent useless reminders and truncate tool descriptions** — Opt out of CC adding "The user hasn't heard from you" reminders. Increase tool description limit from 4k chars to 16k chars.
+- **Remove: startup notice about `provider.plan`** — Current models get 1M context on every plan; `plan` only matters for Opus 4.6.
 - **Tests: remove redundant tests** — Drop integration and unit tests that repeated other tests or covered cc-session-io rather than the bridge.
 
 ## 0.10.0 — 2026-11-04

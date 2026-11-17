@@ -6,12 +6,10 @@
 // so the extension always starts.
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
-import { dirname, join } from "path";
+import { existsSync, readFileSync } from "fs";
+import { join } from "path";
 
 export interface Config {
-	/** Date (YYYY-MM-DD) the one-time startup notice was shown. Written by the extension, not the user. */
-	startupNoticeShown?: string;
 	/** Removed: AskClaude is its own package. Read only to warn whoever still has it enabled. */
 	askClaude?: { enabled?: boolean };
 	/** Low-level Claude Agent SDK plumbing. Most users won't need these. */
@@ -19,7 +17,8 @@ export interface Config {
 		strictMcpConfig?: boolean;
 		autoMemoryEnabled?: boolean;
 		pathToClaudeCodeExecutable?: string;
-		// Subscription plan tier. Setting to "max" enables Opus 4.6 at 1M context
+		// Subscription plan tier. Setting to "max" enables Opus 4.6 at 1M context;
+		// newer models get 1M on every plan.
 		plan?: "pro" | "max";
 		// Set to true to opt into metered 1M context usage ("extra usage" in
 		// Anthropic billing). Enables Sonnet 4.6 [1m] on every plan and Opus 4.6
@@ -28,6 +27,11 @@ export interface Config {
 		// Model ids (e.g. "claude-future-9") whose declared 1M context Claude Code
 		// does not actually serve; pins them to the bare id at 200K.
 		forceTwoHundredK?: string[];
+		// Claude Code's own preset goes in front of pi's prompt, with pi's whole prompt
+		// as its append. On by default (unset or "claude_code"); false or null turns it
+		// off, making pi's prompt the whole system prompt. Any other value is a startup
+		// error. Loaded config holds "claude_code" when on and omits the key when off.
+		systemPromptPreset?: "claude_code" | false | null;
 		// Extra Claude Code accounts, each registered as provider
 		// claude-bridge-<slug> pinned to its own CLAUDE_CONFIG_DIR. configDir is
 		// a path, or null to force default resolution (variable removed from the
@@ -55,32 +59,15 @@ export function globalConfigPath(): string {
 	return join(getAgentDir(), "claude-bridge.json");
 }
 
-/** Record today's date in the global config so the startup notice shows once, preserving every
- *  other field. Returns the config path for display either way.
- *
- *  Parses directly rather than through tryParseJson, which reports an unparseable file as `{}`:
- *  spreading that would replace a user's whole config with just this marker the first time they
- *  leave a trailing comma in it. Losing the notice is the cheaper failure, so the write is
- *  skipped and the notice simply shows again next session. */
-export function markStartupNoticeShown(): string {
-	const path = globalConfigPath();
-	let existing: Partial<Config> = {};
-	if (existsSync(path)) {
-		try {
-			existing = JSON.parse(readFileSync(path, "utf-8"));
-		} catch (e) {
-			console.error(`claude-bridge: leaving ${path} alone, it does not parse: ${e}`);
-			return path;
-		}
-	}
-	// en-CA renders YYYY-MM-DD in local time; toISOString() would report UTC.
-	const next = { ...existing, startupNoticeShown: new Date().toLocaleDateString("en-CA") };
-	mkdirSync(dirname(path), { recursive: true });
-	writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`);
-	return path;
-}
-
 export function loadConfig(): Config {
 	const global = tryParseJson(globalConfigPath());
-	return { startupNoticeShown: global.startupNoticeShown, askClaude: global.askClaude, provider: { ...global.provider } };
+	const preset = global.provider?.systemPromptPreset as unknown;
+	if (preset !== undefined && preset !== null && preset !== false && preset !== "claude_code") {
+		throw new Error(`claude-bridge: provider.systemPromptPreset must be "claude_code" or unset (on), or false/null (off), got ${JSON.stringify(preset)}`);
+	}
+	// Normalize unset to "claude_code" and false/null to absent so each state hashes one way.
+	const provider = { ...global.provider };
+	if (preset === undefined || preset === "claude_code") provider.systemPromptPreset = "claude_code";
+	else delete provider.systemPromptPreset;
+	return { askClaude: global.askClaude, provider };
 }
