@@ -1,5 +1,9 @@
 # Changelog
 
+## UNRELEASED
+
+- **Fix: no stray `"No response requested."` reply when resuming after a tool result (#274)** — Applies to the bundled Claude Code after mid-turn compaction or restart. Thanks @steve-wecompare, @ricardofelixb, @georgeharker and @alfred-marketingagranel.
+
 ## 0.14.0 — 2026-11-17
 
 - **Add: profile-aware providers for multiple Claude Code accounts (#57, based on #60 by @ordinath)** — Each entry in `provider.profiles` registers a `claude-bridge-<slug>` provider pinned to its own `CLAUDE_CONFIG_DIR`, keeping child environments, session stores, and thinking signature replays isolated per account.

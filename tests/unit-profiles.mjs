@@ -209,7 +209,7 @@ describe("syncSharedSession profile keying", () => {
 			// profile guard this REUSEs — and the work-account CC child then fails
 			// with "No conversation found" because its config dir can't see the file.
 			const messages = [...priors, userMsg("next question")];
-			const result = __test.syncSharedSession(messages, cwd, undefined, "sonnet", "pi", undefined, "", WORK);
+			const result = __test.syncSharedSession(messages, cwd, undefined, "sonnet", "pi", undefined, "", undefined, WORK);
 
 			assert.notEqual(result.sessionId, null);
 			assert.notEqual(result.sessionId, tracked.sessionId, "must not resume a foreign profile's session id");
@@ -226,7 +226,7 @@ describe("syncSharedSession profile keying", () => {
 		try {
 			const priors = [userMsg("hi"), assistantMsg("hello")];
 			const messages = [...priors, userMsg("next question")];
-			const first = __test.syncSharedSession(messages, cwd, undefined, "sonnet", "pi", undefined, "", WORK);
+			const first = __test.syncSharedSession(messages, cwd, undefined, "sonnet", "pi", undefined, "", undefined, WORK);
 			assert.notEqual(first.sessionId, null);
 			__test.setSharedSession("pi", {
 				...first.recorded,
@@ -238,7 +238,7 @@ describe("syncSharedSession profile keying", () => {
 				dirtyTail: false,
 			});
 
-			const again = __test.syncSharedSession(messages, cwd, undefined, "sonnet", "pi", undefined, "", WORK);
+			const again = __test.syncSharedSession(messages, cwd, undefined, "sonnet", "pi", undefined, "", undefined, WORK);
 			assert.equal(again.sessionId, first.sessionId, "same profile with unchanged history must resume");
 			assert.equal(again.created, false);
 		} finally {
